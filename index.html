@@ -660,10 +660,14 @@ function checkinOpen(){const d=S.party.date;return !d||d<=today()}
 // Marcações de chegada feitas antes do dia da festa eram engano (confundiam com "a resposta chegou"): são apagadas.
 // Quem já respondeu recebeu o convite. Vale também para respostas que chegaram antes desta regra existir.
 function syncRespondedInvites(){let n=0;(S.guests||[]).forEach(g=>{if(g.demo||!g.status||g.status==='pending'||!g.respondedAt||inviteState(g)==='sent')return;g.invite=Object.assign({},g.invite,{state:'sent',at:(g.invite&&g.invite.at)||g.respondedAt});n++});return n}
-function clearEarlyArrivals(){const d=S.party.date;let n=0;if(!d)return 0;(S.guests||[]).forEach(g=>{if(g.arrived&&String(g.arrived).slice(0,10)<d){g.arrived='';n++}});return n}
+function clearEarlyArrivals(){const d=S.party.date;let n=0;if(!d)return 0;(S.guests||[]).forEach(g=>{if(g.arrived&&String(g.arrived).slice(0,10)<d){g.arrived='';n++}if(g.went&&g.wentAt&&String(g.wentAt).slice(0,10)<d){g.went='';g.wentAt='';n++}});return n}
+// Foi / Faltou: marcação manual (g.went) a partir do dia da festa. Sem marcação, quem fez check-in ("Chegou") conta como "foi".
+function attended(g){if(g.went==='no')return 'no';if(g.went==='yes'||g.arrived)return 'yes';return ''}
+function setAttended(g,v){const cur=attended(g);if(cur===v)v='';g.went=v;g.wentAt=v?new Date().toISOString():'';if(v!=='yes')g.arrived='';else if(!g.arrived)g.arrived=g.wentAt}
+function attendStats(){let yes=0,no=0,open=0,people=0;S.guests.forEach(g=>{if(g.demo)return;const a=attended(g);if(a==='yes'){yes++;people+=1+(g.companions||[]).length}else if(a==='no')no++;else if(g.status==='yes')open++});return {yes,no,open,people}}
 function arrivedStats(){
   let a=0,tot=0;
-  S.guests.forEach(g=>{if(g.status!=='yes')return;const n=1+(g.companions||[]).length;tot+=n;if(g.arrived)a+=n});
+  S.guests.forEach(g=>{if(g.status!=='yes')return;const n=1+(g.companions||[]).length;tot+=n;if(attended(g)==='yes')a+=n});
   return {a,tot};
 }
 const REMIND_DAYS=3;
@@ -863,6 +867,50 @@ function noticeEdit(el){
   else if(el.id==='nt-link')n.link=el.checked;
   else if(el.id==='nt-to'){n.to=el.value;save();noticeModal(true);return}
   const pv=document.getElementById('nt-prev'),first=noticeList()[0]||{name:'Ana e Pedro Souza'};if(pv)pv.value=noticeText(first);
+}
+
+/* ---------------- agradecer quem foi à festa ----------------
+   Igual ao aviso: a anfitriã revisa o texto e o painel abre o WhatsApp de cada convidado que foi, um por vez.
+   Nada é enviado sozinho. Quem já recebeu fica marcado em g.thanks. */
+function thanksDefault(){return 'Oi, {nome}! 💕\n\nAinda estou com o coração quentinho por causa da nossa festa, e não podia deixar de agradecer.\n\nObrigada de verdade por ter vindo e por fazer parte dos meus '+partyAge()+' anos. Cada abraço, cada risada e cada brinde deixaram esse dia ainda mais especial, e ter você ao meu lado foi um dos melhores presentes que eu poderia ganhar.\n\nQue venham muitos outros momentos juntos! Com todo o meu carinho,\n'+partyNick()+' 🍒'}
+function thanksCfg(){
+  let t=S.party.thanks;
+  if(!t||typeof t!=='object')t=S.party.thanks={text:thanksDefault()};
+  if(typeof t.text!=='string')t.text=thanksDefault();
+  return t;
+}
+function thanksList(){return S.guests.filter(g=>g.phone&&!g.demo&&attended(g)==='yes').sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'))}
+function thanksText(g){
+  const who=greetName(g);let t=String(thanksCfg().text||'').trim();
+  return who?t.replace(/\{nome\}/gi,who):t.replace(/,?[ \t]*\{nome\}/gi,'');
+}
+function thanksSend(g){
+  const opened=openWhatsApp(waShare(thanksText(g),g.phone));
+  if(!opened){copyText(thanksText(g),'Agradecimento copiado. Cole no WhatsApp de '+g.name.split(' ')[0]);return}
+  g.thanks={at:new Date().toISOString()};save();thanksModal(true);render();
+}
+function thanksModal(keepScroll){
+  const t=thanksCfg(),list=thanksList(),done=list.filter(g=>g.thanks).length,next=list.find(g=>!g.thanks),st=attendStats();
+  const sc=keepScroll&&document.querySelector('#modalRoot .modal')?document.querySelector('#modalRoot .modal').scrollTop:0;
+  const sample=list[0]||{name:'Ana e Pedro Souza'};
+  const rows=list.map(g=>{const ok=!!g.thanks;return '<div class="rec"><div style="min-width:0"><div class="t">'+esc(g.name)+'</div><div class="meta"><span class="num">'+esc(fmtPhone(g.phone))+'</span></div></div>'+
+    '<div class="side">'+(ok?'<span class="pill ok">'+ic('check')+'Agradecido em '+fmtDate(g.thanks.at)+'</span>':'<span class="pill">Ainda não agradecido</span>')+'</div>'+
+    '<div class="acts">'+(ok?'<button class="btn sm" data-act="th-send" data-id="'+g.id+'">'+ic('wa')+'Abrir de novo</button><button class="btn sm" data-act="th-undo" data-id="'+g.id+'">Desmarcar</button>'
+      :'<button class="btn sm leaf" data-act="th-send" data-id="'+g.id+'">'+ic('wa')+'Agradecer</button><button class="btn sm" data-act="th-copy" data-id="'+g.id+'">'+ic('copy')+'Copiar</button>')+'</div></div>'}).join('');
+  openModal('Agradecer quem foi à festa',
+   '<div class="stack">'+
+   (st.open?'<div class="notice info">'+ic('info')+'<span>Ainda há <b class="num">'+st.open+'</b> confirmado'+(st.open>1?'s':'')+' sem marcação de <b>Foi</b> ou <b>Faltou</b>. Marque na lista de convidados para '+(st.open>1?'eles entrarem':'ele entrar')+' aqui.</span></div>':'')+
+   '<label class="field"><span>Mensagem de agradecimento</span><textarea class="input" id="th-text" rows="11" maxlength="1500">'+esc(t.text)+'</textarea><small>Onde estiver <b>{nome}</b> entra o nome de cada convidado (casais saem como “Ana e Pedro”). <a href="#" data-act="th-default">Voltar ao texto sugerido</a></small></label>'+
+   '<details><summary class="small">Ver como fica para '+esc(sample.name.split(' ')[0])+'</summary><textarea class="input" id="th-prev" rows="11" readonly style="margin-top:8px">'+esc(thanksText(sample))+'</textarea></details>'+
+   '<p><b class="num">'+done+'</b> de <b class="num">'+list.length+'</b> agradecidos. '+(list.length?'Só aparece aqui quem está marcado como <b>Foi</b>. O WhatsApp abre com a mensagem pronta; é só conferir e enviar.':'Ninguém com WhatsApp está marcado como <b>Foi</b> ainda. Marque na lista de convidados.')+'</p>'+
+   '<div>'+rows+'</div></div>',
+   (next?'<button class="btn leaf" data-act="th-send" data-id="'+next.id+'">'+ic('wa')+'Agradecer '+esc(next.name.split(' ')[0])+'</button>':'')+
+   '<button class="btn primary" data-act="close">'+(list.length&&!next?'Pronto, todos agradecidos':'Fechar')+'</button>');
+  const m=document.querySelector('#modalRoot .modal');if(m&&sc){m.scrollTop=sc}
+}
+function thanksEdit(el){
+  thanksCfg().text=el.value;
+  const pv=document.getElementById('th-prev'),first=thanksList()[0]||{name:'Ana e Pedro Souza'};if(pv)pv.value=thanksText(first);
 }
 
 /* ---------------- toast, modal ---------------- */
@@ -1294,7 +1342,7 @@ function budgetBlock(f){
 }
 
 /* ---------------- convidados ---------------- */
-let gFilter={q:'',status:'',group:'',table:'',remind:''};
+let gFilter={q:'',status:'',group:'',table:'',remind:'',went:''};
 function tablesPanel(){
   const t=tableStats(),names=Object.keys(t).sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true})),cap=Number(S.party.tableCap)||0;
   const ar=arrivedStats();
@@ -1308,18 +1356,20 @@ function viewGuests(){
   const groups=[...new Set(S.guests.map(g=>g.group).filter(Boolean))].sort();
   const q=gFilter.q.toLowerCase();
   const tbls=[...new Set(S.guests.map(g=>g.table).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR',{numeric:true}));
-  const nRemind=S.guests.filter(needsReminder).length;
-  const list=S.guests.filter(g=>(!gFilter.status||g.status===gFilter.status)&&(!gFilter.group||g.group===gFilter.group)&&(!gFilter.table||g.table===gFilter.table)&&(!gFilter.remind||needsReminder(g))&&(!q||(g.name+' '+g.phone+' '+(g.companions||[]).join(' ')).toLowerCase().includes(q))).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
-  return demoNotice()+'<div class="page-head"><div><h2>Convidados</h2><p>'+gs.total+' convites · <b class="num">'+gs.people+'</b> pessoas confirmadas'+(invSent?' · '+invSent+' convite'+(invSent>1?'s':'')+' enviado'+(invSent>1?'s':''):'')+'</p></div><div class="row"><button class="btn primary" data-act="guest-new">'+ic('plus')+'Adicionar</button>'+(REMOTE?'<button class="btn" data-act="refresh">'+ic('back').replace('<svg','<svg style="transform:rotate(90deg)"')+'Atualizar respostas</button>':'')+(S.guests.some(g=>g.phone&&!g.demo)?'<button class="btn leaf" data-act="notice-open">'+ic('wa')+'Avisar convidados</button>':'')+'<button class="btn" data-act="guest-import">'+ic('upload')+'Importar</button><button class="btn" data-act="guest-export">'+ic('download')+'Exportar</button></div></div>'+
+  const nRemind=S.guests.filter(needsReminder).length,ast=attendStats();
+  const list=S.guests.filter(g=>(!gFilter.status||g.status===gFilter.status)&&(!gFilter.group||g.group===gFilter.group)&&(!gFilter.table||g.table===gFilter.table)&&(!gFilter.remind||needsReminder(g))&&(!gFilter.went||(gFilter.went==='none'?!attended(g):attended(g)===gFilter.went))&&(!q||(g.name+' '+g.phone+' '+(g.companions||[]).join(' ')).toLowerCase().includes(q))).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
+  return demoNotice()+'<div class="page-head"><div><h2>Convidados</h2><p>'+gs.total+' convites · <b class="num">'+gs.people+'</b> pessoas confirmadas'+(invSent?' · '+invSent+' convite'+(invSent>1?'s':'')+' enviado'+(invSent>1?'s':''):'')+'</p></div><div class="row"><button class="btn primary" data-act="guest-new">'+ic('plus')+'Adicionar</button>'+(REMOTE?'<button class="btn" data-act="refresh">'+ic('back').replace('<svg','<svg style="transform:rotate(90deg)"')+'Atualizar respostas</button>':'')+(checkinOpen()&&S.guests.some(g=>g.phone&&!g.demo)?'<button class="btn leaf" data-act="thanks-open">'+ic('wa')+'Agradecer quem foi</button>':'')+(S.guests.some(g=>g.phone&&!g.demo)?'<button class="btn leaf" data-act="notice-open">'+ic('wa')+'Avisar convidados</button>':'')+'<button class="btn" data-act="guest-import">'+ic('upload')+'Importar</button><button class="btn" data-act="guest-export">'+ic('download')+'Exportar</button></div></div>'+
    '<div class="kpis"><div class="kpi"><div class="label">Vão</div><div class="v" style="color:var(--ok)">'+gs.yes+'</div></div><div class="kpi"><div class="label">Ainda não sabem</div><div class="v" style="color:var(--warn)">'+gs.maybe+'</div></div><div class="kpi"><div class="label">Não vão</div><div class="v" style="color:var(--bad)">'+gs.no+'</div></div><div class="kpi"><div class="label">Sem resposta</div><div class="v">'+gs.pending+'</div></div></div>'+
    '<div class="panel" style="margin-top:14px"><div class="row"><label class="switch"><input type="checkbox" id="rsvpOpenToggle" data-act="toggle-rsvp" '+(p.rsvpOpen?'checked':'')+'>Confirmações '+(p.rsvpOpen?'abertas':'fechadas')+'</label><span class="spacer"></span><span class="small muted">'+(p.rsvpDeadline?'Prazo: '+fmtDate(p.rsvpDeadline)+(daysUntil(p.rsvpDeadline)<0?' (encerrado)':''):'Sem prazo definido')+' · até '+p.maxCompanions+' acompanhante(s) para novos convidados</span><a class="btn sm" href="#festa">Ajustar</a></div>'+
     (REMOTE?'<div class="row" style="margin-top:10px"><label class="switch"><input type="checkbox" data-act="toggle-legacy" '+(p.legacyLinks!==false?'checked':'')+'>Aceitar links enviados antes do convite com código</label><span class="small muted">Desligue quando todos já tiverem o link novo. Esses links antigos só abrem para quem está na lista.</span></div>':'')+'</div>'+
    reportSection()+tablesPanel()+
+   (checkinOpen()&&(ast.yes||ast.no||ast.open)?'<div class="panel" style="margin-top:14px"><div class="row"><b>Quem foi à festa</b><span class="spacer"></span><span class="pill ok">✓ Foram: <b class="num">'+ast.yes+'</b></span><span class="pill bad">✗ Faltaram: <b class="num">'+ast.no+'</b></span>'+(ast.open?'<span class="pill">Confirmados sem marcar: <b class="num">'+ast.open+'</b></span>':'')+'</div><p class="small muted" style="margin:8px 0 0">Marque <b>Foi</b> ou <b>Faltou</b> em cada convidado. Quem fez check-in na porta já conta como <b>Foi</b>. Depois use <b>Agradecer quem foi</b> para mandar o obrigado pelo WhatsApp.</p></div>':'')+
    '<div class="toolbar"><input class="input" id="g-q" type="search" placeholder="Buscar por nome ou WhatsApp" value="'+esc(gFilter.q)+'" data-filter="g-q" aria-label="Buscar convidados">'+
     '<select class="input" id="g-st" data-filter="g-st" aria-label="Filtrar por status"><option value="">Todos os status</option>'+Object.entries(G_ST).map(([k,v])=>'<option value="'+k+'" '+(gFilter.status===k?'selected':'')+'>'+v+'</option>').join('')+'</select>'+
     '<select class="input" id="g-gr" data-filter="g-gr" aria-label="Filtrar por grupo"><option value="">Todos os grupos</option>'+groups.map(g=>'<option '+(gFilter.group===g?'selected':'')+'>'+esc(g)+'</option>').join('')+'</select>'+
     (tbls.length?'<select class="input" id="g-tb" data-filter="g-tb" aria-label="Filtrar por mesa"><option value="">Todas as mesas</option>'+tbls.map(t=>'<option '+(gFilter.table===t?'selected':'')+'>'+esc(t)+'</option>').join('')+'</select>':'')+
-    '<select class="input" id="g-rm" data-filter="g-rm" aria-label="Filtrar por lembrete"><option value="">Todos os convites</option><option value="1" '+(gFilter.remind?'selected':'')+'>Precisam de lembrete ('+nRemind+')</option></select></div>'+
+    '<select class="input" id="g-rm" data-filter="g-rm" aria-label="Filtrar por lembrete"><option value="">Todos os convites</option><option value="1" '+(gFilter.remind?'selected':'')+'>Precisam de lembrete ('+nRemind+')</option></select>'+
+    (checkinOpen()?'<select class="input" id="g-wt" data-filter="g-wt" aria-label="Filtrar por presença na festa"><option value="">Foi e faltou: todos</option><option value="yes" '+(gFilter.went==='yes'?'selected':'')+'>Foram à festa ('+ast.yes+')</option><option value="no" '+(gFilter.went==='no'?'selected':'')+'>Faltaram ('+ast.no+')</option><option value="none" '+(gFilter.went==='none'?'selected':'')+'>Sem marcar</option></select>':'')+'</div>'+
    '<div id="g-list">'+(list.length?list.map(guestRow).join(''):(S.guests.length?'<div class="empty">Nenhum convidado encontrado com esses filtros.</div>':'<div class="empty">'+cherry()+'<p>Sua lista ainda está vazia.</p><button class="btn primary" style="margin-top:12px" data-act="guest-new">Adicionar o primeiro convidado</button></div>'))+'</div>';
 }
 function guestRow(g){
@@ -1328,8 +1378,8 @@ function guestRow(g){
     ((g.companions||[]).length?'<div class="meta"><span>Com: '+esc(compLabel(g))+'</span></div>':'')+
     ((g.table||(g.invite&&g.invite.reminders))?'<div class="meta">'+(g.table?'<span>🪑 Mesa '+esc(g.table)+'</span>':'')+(g.invite&&g.invite.reminders?'<span>lembrado '+g.invite.reminders+'× · último em '+fmtDate(g.invite.remindedAt)+'</span>':'')+'</div>':'')+
     (g.diet?'<div class="meta"><span>🍽 '+esc(g.diet)+'</span></div>':'')+(g.notes?'<div class="meta"><span>'+esc(g.notes)+'</span></div>':'')+'</div>'+
-   '<div class="side"><span class="pill '+G_ST_CLS[g.status]+'"><i class="dot"></i>'+G_ST[g.status]+'</span>'+(g.status!=='pending'&&g.respondedAt?'<span class="pill">Respondeu em '+fmtDate(g.respondedAt)+'</span>':'')+(g.arrived?'<span class="pill ok">✓ Chegou na festa</span>':'')+(g.phone&&!g.demo?invitePill(g):'')+(people?'<span class="small num"><b>'+people+'</b> pessoa'+(people>1?'s':'')+'</span>':'')+'</div>'+
-   '<div class="acts">'+(g.phone?'<button class="btn sm leaf" data-act="guest-wa" data-id="'+g.id+'">'+ic('wa')+(inviteState(g)?'Abrir WhatsApp de novo':'Enviar convite')+'</button><button class="btn sm" data-act="inv-copy" data-id="'+g.id+'">'+ic('copy')+'Copiar convite</button>'+(inviteState(g)==='prepared'?'<button class="btn sm" data-act="inv-sent" data-id="'+g.id+'">'+ic('check')+'Marcar como enviado</button>':''):'')+(needsReminder(g)?'<button class="btn sm leaf" data-act="guest-remind" data-id="'+g.id+'">'+ic('wa')+'Lembrar</button><button class="btn sm" data-act="remind-copy" data-id="'+g.id+'">'+ic('copy')+'Copiar lembrete</button>':'')+(g.status==='yes'&&(checkinOpen()||g.arrived)?'<button class="btn sm" data-act="guest-arrive" data-id="'+g.id+'">'+(g.arrived?'Desfazer chegada':'✓ Chegou na festa')+'</button>':'')+'<button class="btn sm" data-act="guest-edit" data-id="'+g.id+'">'+ic('edit')+'Editar</button>'+(g.status!=='pending'?'<button class="btn sm" data-act="guest-reset" data-id="'+g.id+'">Cancelar resposta</button>':'')+'<button class="btn sm danger" data-act="guest-del" data-id="'+g.id+'">'+ic('trash')+'Remover</button></div></div>';
+   '<div class="side"><span class="pill '+G_ST_CLS[g.status]+'"><i class="dot"></i>'+G_ST[g.status]+'</span>'+(g.status!=='pending'&&g.respondedAt?'<span class="pill">Respondeu em '+fmtDate(g.respondedAt)+'</span>':'')+(attended(g)==='yes'?'<span class="pill ok">✓ Foi à festa</span>':attended(g)==='no'?'<span class="pill bad">✗ Faltou</span>':'')+(g.thanks?'<span class="pill ok">💕 Agradecido</span>':'')+(g.phone&&!g.demo?invitePill(g):'')+(people?'<span class="small num"><b>'+people+'</b> pessoa'+(people>1?'s':'')+'</span>':'')+'</div>'+
+   '<div class="acts">'+(g.phone?'<button class="btn sm leaf" data-act="guest-wa" data-id="'+g.id+'">'+ic('wa')+(inviteState(g)?'Abrir WhatsApp de novo':'Enviar convite')+'</button><button class="btn sm" data-act="inv-copy" data-id="'+g.id+'">'+ic('copy')+'Copiar convite</button>'+(inviteState(g)==='prepared'?'<button class="btn sm" data-act="inv-sent" data-id="'+g.id+'">'+ic('check')+'Marcar como enviado</button>':''):'')+(needsReminder(g)?'<button class="btn sm leaf" data-act="guest-remind" data-id="'+g.id+'">'+ic('wa')+'Lembrar</button><button class="btn sm" data-act="remind-copy" data-id="'+g.id+'">'+ic('copy')+'Copiar lembrete</button>':'')+(!g.demo&&(checkinOpen()||attended(g))?'<button class="btn sm'+(attended(g)==='yes'?' leaf':'')+'" data-act="guest-went" data-v="yes" data-id="'+g.id+'" aria-pressed="'+(attended(g)==='yes')+'">✓ Foi</button><button class="btn sm'+(attended(g)==='no'?' danger':'')+'" data-act="guest-went" data-v="no" data-id="'+g.id+'" aria-pressed="'+(attended(g)==='no')+'">✗ Faltou</button>':'')+'<button class="btn sm" data-act="guest-edit" data-id="'+g.id+'">'+ic('edit')+'Editar</button>'+(g.status!=='pending'?'<button class="btn sm" data-act="guest-reset" data-id="'+g.id+'">Cancelar resposta</button>':'')+'<button class="btn sm danger" data-act="guest-del" data-id="'+g.id+'">'+ic('trash')+'Remover</button></div></div>';
 }
 function guestForm(g){
   const maxC=Number(S.party.maxCompanions)||0;
@@ -1808,6 +1858,12 @@ document.addEventListener('click',e=>{
    case 'guest-remind':{const g=byId(S.guests,id);if(g)remind(g);break}
    case 'remind-copy':{const g=byId(S.guests,id);if(g)copyText(reminderText(g),'Lembrete copiado');break}
    case 'guest-arrive':{const g=byId(S.guests,id);if(g){g.arrived=g.arrived?'':new Date().toISOString();save();render()}break}
+   case 'guest-went':{const g=byId(S.guests,id);if(g){setAttended(g,el.dataset.v);save();render();const a=attended(g);toast(a==='yes'?g.name.split(' ')[0]+' foi à festa':a==='no'?g.name.split(' ')[0]+' faltou':'Marcação desfeita')}break}
+   case 'thanks-open':thanksModal();break;
+   case 'th-send':{const g=byId(S.guests,id);if(g)thanksSend(g);break}
+   case 'th-copy':{const g=byId(S.guests,id);if(g)copyText(thanksText(g),'Agradecimento copiado');break}
+   case 'th-undo':{const g=byId(S.guests,id);if(g){delete g.thanks;save();thanksModal(true);render()}break}
+   case 'th-default':{e.preventDefault();thanksCfg().text=thanksDefault();save();thanksModal(true);break}
    case 'attend-pdf':downloadAttendance();break;
    case 'inv-sent':{const g=byId(S.guests,id);if(g){g.invite=Object.assign({},g.invite,{state:'sent',at:today()});save();closeModal();render();toast('Convite de '+g.name.split(' ')[0]+' marcado como enviado')}break}
    case 'guest-del':{const g=byId(S.guests,id);confirmDialog('Remover convidado','Remover <b>'+esc(g.name)+'</b> da lista? A resposta dessa pessoa também será apagada.','Remover',()=>{S.guests=S.guests.filter(x=>x.id!==id);save();render();toast('Convidado removido')});break}
@@ -1865,6 +1921,7 @@ document.addEventListener('click',e=>{
 document.addEventListener('change',e=>{
   const el=e.target;
   if(el.id==='nt-text'||el.id==='nt-link'||el.id==='nt-to'){noticeEdit(el);if(el.id!=='nt-to')save();return}
+  if(el.id==='th-text'){thanksEdit(el);save();return}
   if(el.id==='photo-input'){const files=Array.from(el.files||[]);if(files.length>10){toast('Selecione até 10 fotos por envio.');el.value='';return}if(files.some(f=>!['image/jpeg','image/png','image/webp'].includes(f.type)||f.size>10*1024*1024)){toast('Use fotos JPEG, PNG ou WebP com até 10 MB cada.');el.value='';return}photoFiles.forEach(x=>URL.revokeObjectURL(x.url));photoFiles=files.map(file=>({file,url:URL.createObjectURL(file)}));photoPreview();return}
   if(el.dataset.act==='album-setting'){photoCall({action:'settings',publishImmediately:el.checked}).then(()=>toast(el.checked?'Novas fotos serão exibidas imediatamente':'Novas fotos aguardarão sua aprovação')).catch(()=>{el.checked=!el.checked;toast('Não foi possível salvar essa opção.')});return}
   if(el.dataset.act==='toggle-legacy'){S.party.legacyLinks=el.checked;save();render();toast(el.checked?'Links antigos aceitos':'Só os links novos abrem o convite');return}
@@ -1878,11 +1935,12 @@ document.addEventListener('change',e=>{
 document.addEventListener('input',e=>{
   const el=e.target;
   if(el.id==='nt-text'){noticeEdit(el);return}
+  if(el.id==='th-text'){thanksEdit(el);return}
   if(el.dataset.filter&&el.type==='search'){applyFilter(el,true)}
   if(el.hasAttribute('data-calc'))updSaldo();
 });
 function applyFilter(el,keepFocus){
-  const m={'g-q':v=>gFilter.q=v,'g-st':v=>gFilter.status=v,'g-gr':v=>gFilter.group=v,'g-tb':v=>gFilter.table=v,'g-rm':v=>gFilter.remind=v,'tb-cap':v=>{S.party.tableCap=Math.max(0,parseInt(v)||0);save()},'f-q':v=>fFilter.q=v,'f-cat':v=>fFilter.cat=v,'f-st':v=>fFilter.st=v,'f-from':v=>fFilter.from=v,'f-to':v=>fFilter.to=v,'r-q':v=>rFilter.q=v,'r-gr':v=>rFilter.group=v,'r-notes':()=>rFilter.notes=el.checked};
+  const m={'g-q':v=>gFilter.q=v,'g-st':v=>gFilter.status=v,'g-gr':v=>gFilter.group=v,'g-tb':v=>gFilter.table=v,'g-rm':v=>gFilter.remind=v,'g-wt':v=>gFilter.went=v,'tb-cap':v=>{S.party.tableCap=Math.max(0,parseInt(v)||0);save()},'f-q':v=>fFilter.q=v,'f-cat':v=>fFilter.cat=v,'f-st':v=>fFilter.st=v,'f-from':v=>fFilter.from=v,'f-to':v=>fFilter.to=v,'r-q':v=>rFilter.q=v,'r-gr':v=>rFilter.group=v,'r-notes':()=>rFilter.notes=el.checked};
   if(el.dataset.filter.startsWith('r-'))repMsg=null;
   m[el.dataset.filter](el.value);const pos=el.selectionStart;render();
   if(keepFocus){const n=document.getElementById(el.id);if(n){n.focus();try{n.setSelectionRange(pos,pos)}catch(_){}}}
